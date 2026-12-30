@@ -26,7 +26,7 @@ jobs:
         shell: cmd
         run: >
           pyinstaller --noconfirm --clean --onefile
-          --name ktp-extractor-0.3
+          --name ktp-extractor-0.4
           --console
           --hidden-import openpyxl
           --hidden-import pandas
@@ -44,6 +44,6 @@ jobs:
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ktp-extractor-0.3
-          path: dist/ktp-extractor-0.3.exe
+          name: ktp-extractor-0.4
+          path: dist/ktp-extractor-0.4.exe
           if-no-files-found: error

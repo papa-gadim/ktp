@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """
-Extract equipment summary from KTP (карта технологического процесса) documents.
+Extract data from KTP (карта технологического процесса) documents.
 
-One KTP file -> one row in the output table:
-  № КТП | Оборудование... | Вид выполняемых работ | Назначение оборудования
+One KTP file -> one row:
+  цех | наименование работы | объект | вид ТО/ремонта | ед.изм. | оборудование
 """
 
 from __future__ import annotations
@@ -231,88 +231,189 @@ KTP_NUM_RE = re.compile(
     re.IGNORECASE,
 )
 
-WORK_TYPE_MARKERS = (
-    "вид технического обслуживания",
-    "вид технического обслуживания, ремонта",
-    "(вид технического обслуживания, ремонта)",
+# Labels in parentheses under header values (RZD KTP form)
+HEADER_LABEL_MAP = [
+    # field_key, list of substrings that identify the footnote label
+    (
+        "workshop",
+        (
+            "наименование цеха",
+            "отделения, участка",
+            "наименование цеха, отделения",
+        ),
+    ),
+    (
+        "work_name",
+        (
+            "наименование работы",
+            "производственного процесса",
+            "наименование работы, производственного",
+        ),
+    ),
+    (
+        "object",
+        (
+            "серия подвижного состава",
+            "обслуживаемый объект",
+            "серия подвижного состава, обслуживаемый",
+        ),
+    ),
+    (
+        "work_type",
+        (
+            "вид технического обслуживания, ремонта",
+            "вид технического обслуживания",
+            "(вид технического",
+        ),
+    ),
+    (
+        "unit",
+        (
+            "единица измерения",
+        ),
+    ),
+]
+
+# Text that must never appear as an equipment item
+EQUIPMENT_NOISE = (
+    "оборудование, инструмент, запасные части, материалы",
+    "оборудование, инструмент",
+    "запасные части, материалы",
+    "наименование технологической операции",
+    "содержание операции",
+    "технические требования",
+    "код",
+    "норма времени",
+    "разряд",
 )
 
 
 def extract_ktp_number(doc: Document, filename: str) -> str:
-    # 1. paragraphs
     for p in doc.paragraphs:
         m = KTP_NUM_RE.search(p.text)
         if m:
             return clean(m.group(0)).replace(" ", "")
-    # 2. all table cells
     for t in doc.tables:
         for row in t.rows:
             for cell in row.cells:
                 m = KTP_NUM_RE.search(cell.text)
                 if m:
                     return clean(m.group(0)).replace(" ", "")
-    # 3. filename
     m = KTP_NUM_RE.search(filename)
     if m:
         return clean(m.group(0)).replace(" ", "")
     return "НЕИЗВЕСТНО"
 
 
-def extract_work_type(doc: Document) -> str:
-    """Take the middle cell of the header table that mentions вид работ."""
-    if not doc.tables:
-        return "НЕИЗВЕСТНО"
-    header = doc.tables[0]
-    for row in header.rows:
-        if len(row.cells) < 2:
-            continue
-        mid = clean(row.cells[1].text)
-        low = mid.lower()
-        if "вид технического" in low or low in ("ремонт", "поверка", "то", "тр"):
-            # strip the parenthetical label
-            mid = re.sub(r"\s*\(вид технического.*$", "", mid, flags=re.I).strip()
-            return mid or "НЕИЗВЕСТНО"
-        # also catch pure "Поверка", "Ремонт"
-        if mid in ("Поверка", "Ремонт", "ТО", "ТР-1", "ТР-2", "ТО-3"):
-            return mid
-    # fallback: look for common keywords in first table middle column
-    for row in header.rows:
-        if len(row.cells) < 2:
-            continue
-        mid = clean(row.cells[1].text)
-        if any(k in mid.lower() for k in ("то-", "тр-", "поверка", "ремонт", "обслуживание")):
-            mid = re.sub(r"\s*\(вид технического.*$", "", mid, flags=re.I).strip()
-            return mid
-    return "НЕИЗВЕСТНО"
+def _strip_header_label(text: str) -> str:
+    """Remove trailing parenthetical footnote label from a header cell."""
+    # cut at first "(" that looks like a form footnote
+    s = clean(text)
+    # multi-line: value on first lines, (label) on last
+    # drop any parenthetical block that contains known label words
+    s = re.sub(
+        r"\s*\([^)]*(?:наименование|серия|вид технического|единица измерения|"
+        r"производственного|обслуживаемый|отделения|участка)[^)]*\)\s*",
+        " ",
+        s,
+        flags=re.IGNORECASE,
+    )
+    s = re.sub(r"\s+", " ", s).strip(" \t\n\r,;.")
+    return s
+
+
+def _match_header_field(text: str) -> str | None:
+    """Return field key if cell text contains a known header footnote label."""
+    low = text.lower()
+    for key, markers in HEADER_LABEL_MAP:
+        if any(m in low for m in markers):
+            return key
+    return None
+
+
+def extract_header_fields(doc: Document) -> dict[str, str]:
+    """
+    Extract the five header values from the KTP title block.
+    Value = text above the parenthetical label (or same cell without the label).
+    """
+    result = {
+        "workshop": "",
+        "work_name": "",
+        "object": "",
+        "work_type": "",
+        "unit": "",
+    }
+
+    def consider(raw: str) -> None:
+        key = _match_header_field(raw)
+        if not key:
+            return
+        if result[key]:
+            return  # keep first match
+        value = _strip_header_label(raw)
+        if value:
+            result[key] = value
+
+    # 1) paragraphs (sometimes header is outside tables)
+    for p in doc.paragraphs[:40]:
+        consider(p.text)
+
+    # 2) tables — walk all cells of the first few tables
+    for table in doc.tables[:5]:
+        for row in table.rows:
+            for cell in row.cells:
+                consider(cell.text)
+
+    for k, v in result.items():
+        if not v:
+            result[k] = "НЕИЗВЕСТНО"
+    return result
 
 
 def find_equipment_column_index(table) -> int | None:
     """Return the column index that contains the equipment header."""
-    for row in table.rows[:4]:
-        seen = {}
+    for row in table.rows[:6]:
+        seen: dict[str, int] = {}
         for idx, cell in enumerate(row.cells):
             txt = clean(cell.text)
-            if "Оборудование" in txt or "инструмент, запасные" in txt.lower():
-                # because of merged cells the same text may repeat;
-                # take the first occurrence of this unique text
+            low = txt.lower()
+            if "оборудование" in low or "инструмент, запасные" in low:
                 if txt not in seen:
                     seen[txt] = idx
         if seen:
-            # pick the one that starts with Оборудование
             for k, v in seen.items():
-                if k.startswith("Оборудование") or "Оборудование" in k:
+                if "оборудование" in k.lower():
                     return v
             return next(iter(seen.values()))
     return None
 
 
 def find_operation_name_column(table) -> int | None:
-    for row in table.rows[:4]:
+    for row in table.rows[:6]:
         for idx, cell in enumerate(row.cells):
             txt = clean(cell.text)
             if "Наименование технологической операции" in txt:
                 return idx
     return None
+
+
+def _is_equipment_noise(text: str) -> bool:
+    t = clean(text).lower()
+    if not t or len(t) < 3:
+        return True
+    if t.isdigit():
+        return True
+    if t in ("—", "-", "–"):
+        return True
+    for noise in EQUIPMENT_NOISE:
+        if t == noise or t.startswith(noise):
+            return True
+    # pure header remnants
+    if "оборудование" in t and "инструмент" in t:
+        return True
+    if t.startswith("оборудование"):
+        return True
+    return False
 
 
 def collect_equipment(doc: Document) -> tuple[list[str], list[str]]:
@@ -321,8 +422,12 @@ def collect_equipment(doc: Document) -> tuple[list[str], list[str]]:
     """
     equipment: list[str] = []
     ops: list[str] = []
-    seen_eq: set[str] = set()
-    seen_key: set[str] = set()  # lowercased key for fuzzy dedupe
+    seen_key: set[str] = set()
+
+    def core_key(s: str) -> str:
+        k = s.lower()
+        k = re.sub(r"(гост|ту)\s*[\w.\-/]+", "", k)
+        return re.sub(r"\s+", " ", k).strip()
 
     for table in doc.tables:
         if len(table.rows) < 3:
@@ -337,7 +442,7 @@ def collect_equipment(doc: Document) -> tuple[list[str], list[str]]:
             if eq_col >= len(cells):
                 continue
             eq_text = clean(cells[eq_col].text)
-            if not eq_text or eq_text.startswith("Оборудование") or eq_text == "5":
+            if _is_equipment_noise(eq_text):
                 continue
             # skip section headers that fill the whole row
             if all(clean(c.text) == eq_text for c in cells[: min(4, len(cells))]):
@@ -345,69 +450,64 @@ def collect_equipment(doc: Document) -> tuple[list[str], list[str]]:
 
             for raw_item in split_equipment_items(eq_text):
                 item = normalize_item(raw_item)
-                if len(item) < 3:
+                if _is_equipment_noise(item) or len(item) < 3:
                     continue
                 key = item.lower()
-                # core key: strip ГОСТ/ТУ codes for fuzzy match
-                core = re.sub(r"(гост|ту)\s*[\w.\-/]+", "", key)
-                core = re.sub(r"\s+", " ", core).strip()
-                if key in seen_key or (core and core in {re.sub(r"(гост|ту)\s*[\w.\-/]+", "", sk).strip() for sk in seen_key}):
-                    # prefer longer / more complete form
-                    replaced = False
-                    for existing in list(equipment):
-                        ek = existing.lower()
-                        ec = re.sub(r"(гост|ту)\s*[\w.\-/]+", "", ek)
-                        ec = re.sub(r"\s+", " ", ec).strip()
-                        if key == ek or (core and core == ec) or key in ek or ek in key:
-                            if len(item) > len(existing):
-                                equipment.remove(existing)
-                                seen_key.discard(ek)
-                                replaced = True
-                                break
-                            else:
-                                item = None
-                                break
-                    if item is None:
+                core = core_key(item)
+
+                # fuzzy dedupe against already collected
+                duplicate = False
+                for existing in list(equipment):
+                    ek = existing.lower()
+                    ec = core_key(existing)
+                    same = (
+                        key == ek
+                        or (core and core == ec)
+                        or (len(key) > 8 and key in ek)
+                        or (len(ek) > 8 and ek in key)
+                    )
+                    if not same:
                         continue
-                    if not replaced and key in seen_key:
-                        continue
+                    if len(item) > len(existing):
+                        equipment.remove(existing)
+                        seen_key.discard(ek)
+                        break
+                    else:
+                        duplicate = True
+                        break
+                if duplicate or key in seen_key:
+                    continue
                 seen_key.add(key)
-                seen_eq.add(item)
                 equipment.append(item)
 
             if op_col is not None and op_col < len(cells):
                 op = clean(cells[op_col].text)
-                if op and op not in ("2", "Наименование технологической операции") and len(op) > 3:
+                if (
+                    op
+                    and op not in ("2", "Наименование технологической операции")
+                    and len(op) > 3
+                ):
                     ops.append(op)
         if equipment:
             break
 
-    # stable sort by name
     equipment.sort(key=lambda x: x.lower())
     return equipment, ops
-
-
-def guess_purpose(equipment: list[str], ops: list[str], work_type: str) -> str:
-    """Very short purpose summary based on work type and typical items."""
-    wt = work_type.lower()
-    eq_joined = " ".join(equipment).lower()
-    if "поверка" in wt or "метрологич" in wt:
-        return "Средства измерений и эталоны для метрологического контроля (поверки)"
-    if any(k in wt for k in ("то-", "то ", "обслуживание", "тр-1", "тр-2", "тр-3")):
-        return "Инструмент, СИ, материалы и защитные средства для ТО/ТР"
-    if "ремонт" in wt:
-        return "Инструмент, паяльное оборудование, материалы и ЗИП для ремонта"
-    # fallback from content
-    if "калибратор" in eq_joined or "метран" in eq_joined:
-        return "Эталонное оборудование для поверки давления / электрических величин"
-    if "паяльн" in eq_joined or "припой" in eq_joined:
-        return "Паяльное и слесарное оборудование для ремонта электронных узлов"
-    return "Оборудование и материалы согласно технологическим операциям КТП"
 
 
 # ---------------------------------------------------------------------------
 # Public API
 # ---------------------------------------------------------------------------
+
+OUT_COLS = [
+    "Наименование цеха, отделения, участка",
+    "Наименование работы, производственного процесса",
+    "Серия подвижного состава, обслуживаемый объект",
+    "Вид технического обслуживания, ремонта",
+    "Единица измерения",
+    "Оборудование, инструмент, запасные части, материалы",
+]
+
 
 def process_file(path: Path, tmp_dir: Path | None = None) -> dict:
     path = Path(path)
@@ -419,18 +519,19 @@ def process_file(path: Path, tmp_dir: Path | None = None) -> dict:
 
     doc = Document(str(work_path))
     ktp_num = extract_ktp_number(doc, path.name)
-    work_type = extract_work_type(doc)
-    equipment, ops = collect_equipment(doc)
-    purpose = guess_purpose(equipment, ops, work_type)
-
+    header = extract_header_fields(doc)
+    equipment, _ops = collect_equipment(doc)
     eq_str = "; ".join(equipment) if equipment else "—"
 
     return {
-        "№ КТП": ktp_num,
+        "Наименование цеха, отделения, участка": header["workshop"],
+        "Наименование работы, производственного процесса": header["work_name"],
+        "Серия подвижного состава, обслуживаемый объект": header["object"],
+        "Вид технического обслуживания, ремонта": header["work_type"],
+        "Единица измерения": header["unit"],
         "Оборудование, инструмент, запасные части, материалы": eq_str,
-        "Вид выполняемых работ": work_type,
-        "Назначение оборудования": purpose,
         "_source": path.name,
+        "_ktp_num": ktp_num,
         "_eq_count": len(equipment),
     }
 
@@ -443,27 +544,22 @@ def process_paths(paths: Iterable[Path], out: Path) -> pd.DataFrame:
             try:
                 row = process_file(p, tmp_path)
                 rows.append(row)
-                print(f"OK  {p.name}  ->  {row['№ КТП']}  ({row['_eq_count']} items)")
+                label = row.get("_ktp_num") or row.get(
+                    "Наименование работы, производственного процесса", "?"
+                )
+                print(f"OK  {p.name}  ->  {label}  ({row['_eq_count']} items)")
             except Exception as e:
                 print(f"ERR {p.name}: {e}", file=sys.stderr)
-                rows.append({
-                    "№ КТП": "ОШИБКА",
-                    "Оборудование, инструмент, запасные части, материалы": str(e),
-                    "Вид выполняемых работ": "",
-                    "Назначение оборудования": "",
-                    "_source": p.name,
-                    "_eq_count": 0,
-                })
+                err = {c: "" for c in OUT_COLS}
+                err["Наименование цеха, отделения, участка"] = "ОШИБКА"
+                err["Оборудование, инструмент, запасные части, материалы"] = str(e)
+                err["_source"] = p.name
+                err["_ktp_num"] = ""
+                err["_eq_count"] = 0
+                rows.append(err)
 
     df = pd.DataFrame(rows)
-    # drop internal cols for output
-    out_cols = [
-        "№ КТП",
-        "Оборудование, инструмент, запасные части, материалы",
-        "Вид выполняемых работ",
-        "Назначение оборудования",
-    ]
-    df_out = df[out_cols]
+    df_out = df[OUT_COLS]
     if out.suffix.lower() in (".xlsx", ".xls"):
         df_out.to_excel(out, index=False)
     else:
