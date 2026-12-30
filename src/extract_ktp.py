@@ -114,11 +114,34 @@ def normalize_item(item: str) -> str:
     return s
 
 
+def _find_soffice() -> str | None:
+    """Locate LibreOffice/soffice binary if present."""
+    import shutil
+    for name in ("soffice", "libreoffice"):
+        path = shutil.which(name)
+        if path:
+            return path
+    # common Windows install paths
+    for candidate in (
+        r"C:\Program Files\LibreOffice\program\soffice.exe",
+        r"C:\Program Files (x86)\LibreOffice\program\soffice.exe",
+    ):
+        if Path(candidate).is_file():
+            return candidate
+    return None
+
+
 def convert_doc_to_docx(src: Path, dest_dir: Path) -> Path:
     """Convert .doc to .docx using LibreOffice. Returns path to new file."""
+    soffice = _find_soffice()
+    if not soffice:
+        raise RuntimeError(
+            "Файл .doc требует LibreOffice (soffice) для конвертации. "
+            "Установите LibreOffice или сохраните КТП как .docx."
+        )
     dest_dir.mkdir(parents=True, exist_ok=True)
     cmd = [
-        "soffice",
+        soffice,
         "--headless",
         "--convert-to", "docx",
         "--outdir", str(dest_dir),
@@ -127,10 +150,8 @@ def convert_doc_to_docx(src: Path, dest_dir: Path) -> Path:
     result = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
     if result.returncode != 0:
         raise RuntimeError(f"LibreOffice conversion failed: {result.stderr}")
-    # Find the produced file
     candidates = list(dest_dir.glob(src.stem + "*.docx"))
     if not candidates:
-        # fallback: any new docx
         candidates = list(dest_dir.glob("*.docx"))
     if not candidates:
         raise RuntimeError(f"No .docx produced from {src}")
@@ -387,15 +408,49 @@ def process_paths(paths: Iterable[Path], out: Path) -> pd.DataFrame:
     return df
 
 
+def collect_ktp_files(paths, recursive=True):
+    """Find all .doc / .docx KTP files. Directories are scanned (optionally recursive)."""
+    files = []
+    seen = set()
+    for p in paths:
+        p = Path(p).resolve()
+        if not p.exists():
+            print(f"Skip (not found): {p}", file=sys.stderr)
+            continue
+        if p.is_file():
+            if p.suffix.lower() in (".doc", ".docx") and p not in seen:
+                files.append(p)
+                seen.add(p)
+            continue
+        pattern = "**/*" if recursive else "*"
+        for f in sorted(p.glob(pattern)):
+            if not f.is_file():
+                continue
+            if f.suffix.lower() not in (".doc", ".docx"):
+                continue
+            name = f.name
+            if name.startswith("~$") or name.startswith(".~"):
+                continue
+            rp = f.resolve()
+            if rp not in seen:
+                files.append(rp)
+                seen.add(rp)
+    return files
+
+
 def main():
     parser = argparse.ArgumentParser(
-        description="Extract equipment summary from KTP documents (one row per file)."
+        description=(
+            "Extract equipment summary from KTP documents (one row per file). "
+            "Without arguments processes the current folder recursively."
+        )
     )
     parser.add_argument(
         "inputs",
-        nargs="+",
+        nargs="*",
         type=Path,
-        help="KTP files (.doc / .docx) or directories",
+        default=None,
+        help="KTP files (.doc / .docx) or directories (default: current directory)",
     )
     parser.add_argument(
         "-o", "--output",
@@ -403,21 +458,21 @@ def main():
         default=Path("ktp_summary.xlsx"),
         help="Output Excel/CSV file (default: ktp_summary.xlsx)",
     )
+    parser.add_argument(
+        "--no-recursive",
+        action="store_true",
+        help="Do not scan subfolders (only top-level of given directories)",
+    )
     args = parser.parse_args()
 
-    files: list[Path] = []
-    for p in args.inputs:
-        if p.is_dir():
-            files.extend(sorted(p.glob("*.doc*")))
-        elif p.is_file():
-            files.append(p)
-        else:
-            print(f"Skip (not found): {p}", file=sys.stderr)
+    inputs = args.inputs if args.inputs else [Path(".")]
+    files = collect_ktp_files(inputs, recursive=not args.no_recursive)
 
     if not files:
-        print("No input files.", file=sys.stderr)
+        print("No KTP files (.doc / .docx) found.", file=sys.stderr)
         sys.exit(1)
 
+    print(f"Found {len(files)} file(s). Processing...")
     process_paths(files, args.output)
 
 

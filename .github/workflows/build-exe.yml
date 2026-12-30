@@ -1,0 +1,45 @@
+name: Build Windows EXE
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install pyinstaller
+
+      - name: Build onefile EXE
+        run: |
+          pyinstaller --noconfirm --clean --onefile --name ktp-extractor-0.2 ^
+            --console ^
+            --hidden-import openpyxl ^
+            --hidden-import pandas ^
+            --hidden-import docx ^
+            src/extract_ktp.py
+
+      - name: Rename artifact
+        shell: bash
+        run: |
+          mv dist/ktp-extractor-0.2.exe dist/ktp-extractor-0.2.exe
+          ls -la dist/
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ktp-extractor-0.2
+          path: dist/ktp-extractor-0.2.exe
+          if-no-files-found: error
