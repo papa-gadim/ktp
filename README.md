@@ -6,8 +6,8 @@
 
 По множеству файлов КТП (.doc / .docx) формируется сводная таблица:
 
-| Цех / участок | Наименование работы | Объект | Вид ТО / ремонта | Ед. изм. | Оборудование, инструмент, ЗИП, материалы |
-| --- | --- | --- | --- | --- | --- |
+| № КТП | Цех / участок | Наименование работы | Объект | Вид ТО / ремонта | Ед. изм. | Оборудование, инструмент, ЗИП, материалы |
+| --- | --- | --- | --- | --- | --- | --- |
 
 **Правило:** одна техкарта = одна строка.
 
@@ -20,12 +20,12 @@
 
 ## Как запустить (без установки Python) — EXE
 
-1. Скачайте `ktp-extractor-0.4.exe` из [Actions → Artifacts](https://github.com/papa-gadim/ktp/actions) (после сборки) или Releases.
+1. Скачайте `ktp-extractor-0.5.exe` из [Actions → Artifacts](https://github.com/papa-gadim/ktp/actions) (после сборки) или Releases.
 2. Положите exe рядом с папкой(ами) КТП **или** скопируйте КТП в одну папку.
 3. Запустите в командной строке:
 
 ```bat
-ktp-extractor-0.4.exe
+ktp-extractor-0.5.exe
 ```
 
 (обработает текущую папку рекурсивно, результат — `ktp_summary.xlsx`)
@@ -33,7 +33,7 @@ ktp-extractor-0.4.exe
 Или укажите пути:
 
 ```bat
-ktp-extractor-0.4.exe "D:\КТП\2024" "D:\КТП\2025" -o summary.xlsx
+ktp-extractor-0.5.exe "D:\КТП\2024" "D:\КТП\2025" -o summary.xlsx
 ```
 
 **Важно:** файлы `.doc` (старый формат Word) конвертируются через установленный Microsoft Word. LibreOffice не нужен. `.docx` читаются напрямую.
@@ -53,7 +53,7 @@ python src/extract_ktp.py
 
 ```bat
 pip install -r requirements.txt pyinstaller
-pyinstaller --onefile --name ktp-extractor-0.4 --console src/extract_ktp.py
+pyinstaller --onefile --name ktp-extractor-0.5 --console src/extract_ktp.py
 ```
 
 Артефакт появится в `dist/`.

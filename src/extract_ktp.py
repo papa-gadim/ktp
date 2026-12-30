@@ -3,7 +3,7 @@
 Extract data from KTP (карта технологического процесса) documents.
 
 One KTP file -> one row:
-  цех | наименование работы | объект | вид ТО/ремонта | ед.изм. | оборудование
+  № КТП | цех | наименование работы | объект | вид ТО/ремонта | ед.изм. | оборудование
 """
 
 from __future__ import annotations
@@ -500,6 +500,7 @@ def collect_equipment(doc: Document) -> tuple[list[str], list[str]]:
 # ---------------------------------------------------------------------------
 
 OUT_COLS = [
+    "№ КТП",
     "Наименование цеха, отделения, участка",
     "Наименование работы, производственного процесса",
     "Серия подвижного состава, обслуживаемый объект",
@@ -524,6 +525,7 @@ def process_file(path: Path, tmp_dir: Path | None = None) -> dict:
     eq_str = "; ".join(equipment) if equipment else "—"
 
     return {
+        "№ КТП": ktp_num,
         "Наименование цеха, отделения, участка": header["workshop"],
         "Наименование работы, производственного процесса": header["work_name"],
         "Серия подвижного состава, обслуживаемый объект": header["object"],
@@ -531,7 +533,6 @@ def process_file(path: Path, tmp_dir: Path | None = None) -> dict:
         "Единица измерения": header["unit"],
         "Оборудование, инструмент, запасные части, материалы": eq_str,
         "_source": path.name,
-        "_ktp_num": ktp_num,
         "_eq_count": len(equipment),
     }
 
@@ -544,17 +545,16 @@ def process_paths(paths: Iterable[Path], out: Path) -> pd.DataFrame:
             try:
                 row = process_file(p, tmp_path)
                 rows.append(row)
-                label = row.get("_ktp_num") or row.get(
+                label = row.get("№ КТП") or row.get(
                     "Наименование работы, производственного процесса", "?"
                 )
                 print(f"OK  {p.name}  ->  {label}  ({row['_eq_count']} items)")
             except Exception as e:
                 print(f"ERR {p.name}: {e}", file=sys.stderr)
                 err = {c: "" for c in OUT_COLS}
-                err["Наименование цеха, отделения, участка"] = "ОШИБКА"
+                err["№ КТП"] = "ОШИБКА"
                 err["Оборудование, инструмент, запасные части, материалы"] = str(e)
                 err["_source"] = p.name
-                err["_ktp_num"] = ""
                 err["_eq_count"] = 0
                 rows.append(err)
 
