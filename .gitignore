@@ -1,0 +1,5 @@
+samples/*.docx
+samples/*.doc
+__pycache__/
+*.xlsx
+.venv/
