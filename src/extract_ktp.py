@@ -27,6 +27,93 @@ def clean(text: str) -> str:
     return re.sub(r"\s+", " ", text or "").strip()
 
 
+def split_equipment_items(raw: str) -> list[str]:
+    """Split a cell that lists several items into separate items."""
+    parts = re.split(r"[;]", raw)
+    items: list[str] = []
+    # words that usually start a new tool after a comma
+    start_words = (
+        r"набор|отвертка|мультиметр|секундомер|паяльн|припой|канифоль|лак|"
+        r"кусачки|смазка|лента|ветошь|пломб|проволока|шлифовальн|спирт|бензин|"
+        r"линейка|груз|журнал|страховочн|техническ|устройств|калибратор|"
+        r"модуль|источник|генератор|бинокулярн|метчик|термоусад|изоляцион|"
+        r"эмаль|мыльн|кисточка|шариков|клей|пэвм|вольтметр|барометр|гигрометр|"
+        r"обтирочн"
+    )
+    split_re = re.compile(
+        rf",\s*(?=([А-ЯA-Z*«]|({start_words})\b))",
+        re.IGNORECASE,
+    )
+    for part in parts:
+        part = clean(part)
+        if not part:
+            continue
+        sub = split_re.split(part)
+        # split() with capturing groups inserts the groups; filter empties
+        for s in sub:
+            if s is None:
+                continue
+            s = clean(s)
+            if s and not re.fullmatch(start_words, s, re.I):
+                items.append(s)
+    return items
+
+
+def normalize_item(item: str) -> str:
+    """Normalize a single equipment/tool name for deduplication."""
+    s = clean(item)
+    # drop leading markers
+    s = re.sub(r"^\*+\s*", "", s)
+    # remove "или аналогичный/ая/ое/ые ..." and similar
+    s = re.sub(
+        r"\s*или\s+аналогичн\w*(\s+[\w./\-]+)*",
+        "",
+        s,
+        flags=re.IGNORECASE,
+    )
+    s = re.sub(r"\s*или\s+аналог\w*", "", s, flags=re.IGNORECASE)
+    # collapse spaces around hyphens/GOST
+    s = re.sub(r"\s*([-/])\s*", r"\1", s)
+    s = re.sub(r"\s+", " ", s).strip(" ,;.-")
+    # remove leftover "или салфетка / спиртосодержащий аналог"
+    s = re.sub(r"\s*или\s+салфетка.*$", "", s, flags=re.IGNORECASE)
+    s = re.sub(r"\s*или\s+спиртосодерж.*$", "", s, flags=re.IGNORECASE)
+    # fix broken hyphenation from source docs (ректификован-ный -> ректификованный)
+    # only letter-hyphen-letter, keep digits and model numbers intact
+    s = re.sub(r"(?<=[А-Яа-яA-Za-z])-(?=[А-Яа-яA-Za-z])", "", s)
+    # unify GOST spacing
+    s = re.sub(r"ГОСТ\s*", "ГОСТ ", s)
+    s = re.sub(r"ТУ\s*", "ТУ ", s)
+    s = re.sub(r"\s+", " ", s).strip(" ,;.-")
+    # unify common abbreviations case
+    replacements = [
+        (r"^отвертка\b", "Отвертка"),
+        (r"^набор\b", "Набор"),
+        (r"^мультиметр\b", "Мультиметр"),
+        (r"^секундомер\b", "Секундомер"),
+        (r"^паяльная\b", "Паяльная"),
+        (r"^припой\b", "Припой"),
+        (r"^канифоль\b", "Канифоль"),
+        (r"^лак\b", "Лак"),
+        (r"^кусачки\b", "Кусачки"),
+        (r"^источник\b", "Источник"),
+        (r"^генератор\b", "Генератор"),
+    ]
+    for pat, rep in replacements:
+        s = re.sub(pat, rep, s, flags=re.IGNORECASE)
+    # capitalize first letter
+    if s and s[0].islower():
+        s = s[0].upper() + s[1:]
+    # restore common model hyphens that letter-letter rule removed
+    s = s.replace("ПККЛУБУ", "ПК-КЛУБ-У")
+    s = s.replace("СТОР1М", "СТОР-1М")
+    s = s.replace("СТОР1МК", "СТОР-1МК")
+    s = re.sub(r"ТУ\s*-\s*", "ТУ ", s)
+    s = re.sub(r"ГОСТ\s*-\s*", "ГОСТ ", s)
+    s = re.sub(r"\s+", " ", s).strip()
+    return s
+
+
 def convert_doc_to_docx(src: Path, dest_dir: Path) -> Path:
     """Convert .doc to .docx using LibreOffice. Returns path to new file."""
     dest_dir.mkdir(parents=True, exist_ok=True)
@@ -145,11 +232,12 @@ def find_operation_name_column(table) -> int | None:
 
 def collect_equipment(doc: Document) -> tuple[list[str], list[str]]:
     """
-    Returns (unique_equipment_items, operation_names_for_context).
+    Returns (unique normalized equipment items, operation names for context).
     """
     equipment: list[str] = []
     ops: list[str] = []
     seen_eq: set[str] = set()
+    seen_key: set[str] = set()  # lowercased key for fuzzy dedupe
 
     for table in doc.tables:
         if len(table.rows) < 3:
@@ -169,16 +257,48 @@ def collect_equipment(doc: Document) -> tuple[list[str], list[str]]:
             # skip section headers that fill the whole row
             if all(clean(c.text) == eq_text for c in cells[: min(4, len(cells))]):
                 continue
-            if eq_text not in seen_eq and len(eq_text) > 2:
-                seen_eq.add(eq_text)
-                equipment.append(eq_text)
+
+            for raw_item in split_equipment_items(eq_text):
+                item = normalize_item(raw_item)
+                if len(item) < 3:
+                    continue
+                key = item.lower()
+                # core key: strip ГОСТ/ТУ codes for fuzzy match
+                core = re.sub(r"(гост|ту)\s*[\w.\-/]+", "", key)
+                core = re.sub(r"\s+", " ", core).strip()
+                if key in seen_key or (core and core in {re.sub(r"(гост|ту)\s*[\w.\-/]+", "", sk).strip() for sk in seen_key}):
+                    # prefer longer / more complete form
+                    replaced = False
+                    for existing in list(equipment):
+                        ek = existing.lower()
+                        ec = re.sub(r"(гост|ту)\s*[\w.\-/]+", "", ek)
+                        ec = re.sub(r"\s+", " ", ec).strip()
+                        if key == ek or (core and core == ec) or key in ek or ek in key:
+                            if len(item) > len(existing):
+                                equipment.remove(existing)
+                                seen_key.discard(ek)
+                                replaced = True
+                                break
+                            else:
+                                item = None
+                                break
+                    if item is None:
+                        continue
+                    if not replaced and key in seen_key:
+                        continue
+                seen_key.add(key)
+                seen_eq.add(item)
+                equipment.append(item)
+
             if op_col is not None and op_col < len(cells):
                 op = clean(cells[op_col].text)
                 if op and op not in ("2", "Наименование технологической операции") and len(op) > 3:
                     ops.append(op)
-        # we found the main table – usually enough
         if equipment:
             break
+
+    # stable sort by name
+    equipment.sort(key=lambda x: x.lower())
     return equipment, ops
 
 
