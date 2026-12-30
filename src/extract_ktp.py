@@ -121,7 +121,6 @@ def _find_soffice() -> str | None:
         path = shutil.which(name)
         if path:
             return path
-    # common Windows install paths
     for candidate in (
         r"C:\Program Files\LibreOffice\program\soffice.exe",
         r"C:\Program Files (x86)\LibreOffice\program\soffice.exe",
@@ -131,14 +130,45 @@ def _find_soffice() -> str | None:
     return None
 
 
-def convert_doc_to_docx(src: Path, dest_dir: Path) -> Path:
-    """Convert .doc to .docx using LibreOffice. Returns path to new file."""
+def _convert_doc_via_word(src: Path, dest: Path) -> None:
+    """Convert .doc -> .docx using installed Microsoft Word (Windows COM)."""
+    try:
+        import win32com.client  # type: ignore
+        import pythoncom  # type: ignore
+    except ImportError as e:
+        raise RuntimeError("pywin32 not available") from e
+
+    pythoncom.CoInitialize()
+    word = None
+    try:
+        word = win32com.client.DispatchEx("Word.Application")
+        word.Visible = False
+        word.DisplayAlerts = 0
+        # 16 = wdFormatXMLDocument (.docx)
+        doc = word.Documents.Open(str(src.resolve()), ReadOnly=True)
+        try:
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            if dest.exists():
+                dest.unlink()
+            doc.SaveAs2(str(dest.resolve()), FileFormat=16)
+        finally:
+            doc.Close(False)
+    finally:
+        if word is not None:
+            try:
+                word.Quit()
+            except Exception:
+                pass
+        try:
+            pythoncom.CoUninitialize()
+        except Exception:
+            pass
+
+
+def _convert_doc_via_soffice(src: Path, dest_dir: Path) -> Path:
     soffice = _find_soffice()
     if not soffice:
-        raise RuntimeError(
-            "Файл .doc требует LibreOffice (soffice) для конвертации. "
-            "Установите LibreOffice или сохраните КТП как .docx."
-        )
+        raise RuntimeError("LibreOffice not found")
     dest_dir.mkdir(parents=True, exist_ok=True)
     cmd = [
         soffice,
@@ -156,6 +186,40 @@ def convert_doc_to_docx(src: Path, dest_dir: Path) -> Path:
     if not candidates:
         raise RuntimeError(f"No .docx produced from {src}")
     return candidates[0]
+
+
+def convert_doc_to_docx(src: Path, dest_dir: Path) -> Path:
+    """
+    Convert legacy .doc to .docx.
+    Prefer Microsoft Word on Windows (already installed for most users),
+    fall back to LibreOffice if available.
+    """
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    dest = dest_dir / (src.stem + ".docx")
+
+    errors: list[str] = []
+
+    # 1) Microsoft Word COM (Windows)
+    if sys.platform == "win32":
+        try:
+            _convert_doc_via_word(src, dest)
+            if dest.is_file():
+                return dest
+            errors.append("Word COM: file not created")
+        except Exception as e:
+            errors.append(f"Word: {e}")
+
+    # 2) LibreOffice
+    try:
+        return _convert_doc_via_soffice(src, dest_dir)
+    except Exception as e:
+        errors.append(f"LibreOffice: {e}")
+
+    raise RuntimeError(
+        "Не удалось открыть .doc. "
+        "Нужен Microsoft Word или LibreOffice, либо сохраните КТП как .docx. "
+        f"Детали: {'; '.join(errors)}"
+    )
 
 
 # ---------------------------------------------------------------------------

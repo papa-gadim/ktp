@@ -4,11 +4,11 @@
 
 ## Точка остановки (для следующего агента)
 
-Первая сборка EXE упала: в workflow использовался `^` (cmd), а shell по умолчанию — PowerShell («Missing expression after unary operator»). Workflow исправлен (shell: cmd + одна строка команды). Ждём повторную сборку.
+Добавлена конвертация .doc через Microsoft Word (win32com) — LibreOffice больше не обязателен, если установлен Word. Версия EXE 0.3, сборка перезапущена.
 
 ## Следующий шаг
 
-Дождаться успешной сборки EXE. Скачать `ktp-extractor-0.2.exe` из Artifacts, проверить на папке с КТП.
+Дождаться сборки ktp-extractor-0.3.exe. Проверить на реальных .doc КТП (Word должен быть установлен на машине пользователя).
 
 ## Текущий этап
 
@@ -51,5 +51,5 @@
 - Нет (для .doc на машине без LibreOffice — конвертировать в .docx вручную)
 
 ## Версия
-- versionName: 0.2
-- versionCode: 2
+- versionName: 0.3
+- versionCode: 3
