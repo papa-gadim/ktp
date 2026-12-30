@@ -23,19 +23,19 @@ jobs:
           pip install pyinstaller
 
       - name: Build onefile EXE
-        run: |
-          pyinstaller --noconfirm --clean --onefile --name ktp-extractor-0.2 ^
-            --console ^
-            --hidden-import openpyxl ^
-            --hidden-import pandas ^
-            --hidden-import docx ^
-            src/extract_ktp.py
+        shell: cmd
+        run: >
+          pyinstaller --noconfirm --clean --onefile
+          --name ktp-extractor-0.2
+          --console
+          --hidden-import openpyxl
+          --hidden-import pandas
+          --hidden-import docx
+          src/extract_ktp.py
 
-      - name: Rename artifact
+      - name: List dist
         shell: bash
-        run: |
-          mv dist/ktp-extractor-0.2.exe dist/ktp-extractor-0.2.exe
-          ls -la dist/
+        run: ls -la dist/
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
